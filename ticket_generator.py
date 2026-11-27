@@ -263,13 +263,13 @@ def generate_ticket_docx(
         note_lines.append("")
     _replace_cell_paragraphs(tbl.rows[4].cells[1], note_lines, size_pt=14)
 
-    # 依實際前四列高度動態調整「備註」列高，使整張表格總高貼合五聯式實體紙本表單（約 11,000 twips / 19.4 cm）
+    # 依實際前四列高度動態調整「備註」列高，使整張表格總高貼合五聯式實體紙本表單（約 10,717 twips / 18.90 cm）
     row0_h = max(2, _estimate_visual_lines(proj_name, 16.0), len(code_lines) or 1) * 400
     row1_h = max(2, _estimate_visual_lines(contractor, 16.0), _estimate_visual_lines(safety_officer, 12.2)) * 400
     v_visual_lines = sum(_estimate_visual_lines(ln, 37.1) for ln in v_lines)
     row2_h = max(5387, v_visual_lines * 260)
     row3_h = max(2, _estimate_visual_lines(total_word_line, 31.5)) * 400
-    row4_h = max(1600, 11000 - (row0_h + row1_h + row2_h + row3_h))
+    row4_h = max(1600, 10717 - (row0_h + row1_h + row2_h + row3_h))
     _set_row_height_twips(tbl.rows[4], row4_h)
 
     buf = io.BytesIO()

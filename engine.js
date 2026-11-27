@@ -1150,8 +1150,8 @@ export async function generateTicketDocxBlob(ticketData, templateArrayBuffer) {
   const noteLines = ev ? ["[佐證資料] ", ...ev.split(/\r?\n/)] : ["[佐證資料] ", ""];
   replaceCellLines(xmlDoc, r4[1], noteLines, 14);
 
-  // Calibrate Row 4 (備註) height so the full table matches the physical 5-part form (~11,000 twips / 19.40 cm)
-  const TARGET_TABLE_TWIPS = 11000;
+  // Calibrate Row 4 (備註) height so the full table matches the physical 5-part form (~10,717 twips / 18.90 cm)
+  const TARGET_TABLE_TWIPS = 10717;
   const MIN_ROW4_TWIPS = 1600;
   const row0H = Math.max(2, estimateVisualLines(projName, 16.0), codeLines.length || 1) * 400;
   const row1H = Math.max(2, estimateVisualLines(contractor, 16.0), estimateVisualLines(safetyOfficer, 12.2)) * 400;
