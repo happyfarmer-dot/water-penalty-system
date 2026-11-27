@@ -167,6 +167,33 @@ def calculate_total(items: list[dict]) -> int:
     return total
 
 
+def _estimate_visual_lines(text: str, max_full_width_chars: float) -> int:
+    import math
+    parts = str(text or "").splitlines() or [""]
+    lines = 0
+    for part in parts:
+        if not part:
+            lines += 1
+            continue
+        w = sum(0.5 if ord(ch) < 128 else 1.0 for ch in part)
+        lines += max(1, math.ceil(w / max_full_width_chars))
+    return max(1, lines)
+
+
+def _set_row_height_twips(row, twips: int):
+    trPr = row._tr.find(qn("w:trPr"))
+    if trPr is None:
+        trPr = OxmlElement("w:trPr")
+        row._tr.insert(0, trPr)
+    trHeight = trPr.find(qn("w:trHeight"))
+    if trHeight is None:
+        trHeight = OxmlElement("w:trHeight")
+        trPr.append(trHeight)
+    trHeight.set(qn("w:val"), str(int(round(twips))))
+    if qn("w:hRule") in trHeight.attrib:
+        del trHeight.attrib[qn("w:hRule")]
+
+
 def generate_ticket_docx(
     ticket_data: dict,
     template_path: Path = TEMPLATE_PATH,
@@ -189,13 +216,16 @@ def generate_ticket_docx(
     tbl = doc.tables[0]
 
     # Row 0: 工程名稱 / 工程編號
-    _replace_cell_paragraphs(tbl.rows[0].cells[1], [ticket_data.get("project_name", "")], size_pt=14)
+    proj_name = ticket_data.get("project_name", "")
+    _replace_cell_paragraphs(tbl.rows[0].cells[1], [proj_name], size_pt=14)
     code_lines = [ln.strip() for ln in str(ticket_data.get("project_code", "")).splitlines() if ln.strip()]
     _replace_cell_paragraphs(tbl.rows[0].cells[3], code_lines or [""], size_pt=14)
 
     # Row 1: 廠商名稱 / 職安人員
-    _replace_cell_paragraphs(tbl.rows[1].cells[1], [ticket_data.get("contractor", "")], size_pt=14)
-    _replace_cell_paragraphs(tbl.rows[1].cells[3], [ticket_data.get("safety_officer", "")], size_pt=14)
+    contractor = ticket_data.get("contractor", "")
+    safety_officer = ticket_data.get("safety_officer", "")
+    _replace_cell_paragraphs(tbl.rows[1].cells[1], [contractor], size_pt=14)
+    _replace_cell_paragraphs(tbl.rows[1].cells[3], [safety_officer], size_pt=14)
 
     # Row 2: 違規事項
     selected_items = [it for it in ticket_data.get("items", []) if it.get("selected", True)]
@@ -221,7 +251,8 @@ def generate_ticket_docx(
 
     # Row 3: 罰款總額（大寫）
     chinese_total = int_to_chinese_currency(total)
-    _replace_cell_paragraphs(tbl.rows[3].cells[1], [f"新台幣(大寫)：{chinese_total}"], size_pt=14)
+    total_word_line = f"新台幣(大寫)：{chinese_total}"
+    _replace_cell_paragraphs(tbl.rows[3].cells[1], [total_word_line], size_pt=14)
 
     # Row 4: 備註 / 佐證資料
     evidence = str(ticket_data.get("evidence_note", "")).strip()
@@ -231,6 +262,15 @@ def generate_ticket_docx(
     else:
         note_lines.append("")
     _replace_cell_paragraphs(tbl.rows[4].cells[1], note_lines, size_pt=14)
+
+    # 依實際前四列高度動態調整「備註」列高，使整張表格總高貼合五聯式實體紙本表單（約 11,000 twips / 19.4 cm）
+    row0_h = max(2, _estimate_visual_lines(proj_name, 16.0), len(code_lines) or 1) * 400
+    row1_h = max(2, _estimate_visual_lines(contractor, 16.0), _estimate_visual_lines(safety_officer, 12.2)) * 400
+    v_visual_lines = sum(_estimate_visual_lines(ln, 37.1) for ln in v_lines)
+    row2_h = max(5387, v_visual_lines * 260)
+    row3_h = max(2, _estimate_visual_lines(total_word_line, 31.5)) * 400
+    row4_h = max(1600, 11000 - (row0_h + row1_h + row2_h + row3_h))
+    _set_row_height_twips(tbl.rows[4], row4_h)
 
     buf = io.BytesIO()
     doc.save(buf)

@@ -1072,6 +1072,39 @@ function replaceCellLines(xmlDoc, tc, lines, sizePt, lineTwips = null, lineRule 
   }
 }
 
+function estimateVisualLines(text, maxFullWidthChars) {
+  const parts = String(text || "").split(/\r?\n/);
+  let lines = 0;
+  for (const part of parts) {
+    if (!part) {
+      lines += 1;
+      continue;
+    }
+    let w = 0;
+    for (const ch of part) {
+      w += ch.charCodeAt(0) < 128 ? 0.5 : 1.0;
+    }
+    lines += Math.max(1, Math.ceil(w / maxFullWidthChars));
+  }
+  return Math.max(1, lines);
+}
+
+function setRowHeightTwips(xmlDoc, tr, twips) {
+  let trPr = Array.from(tr.children).find((el) => el.localName === "trPr");
+  if (!trPr) {
+    trPr = xmlDoc.createElementNS(W_NS, "w:trPr");
+    tr.insertBefore(trPr, tr.firstChild);
+  }
+  let trHeight = Array.from(trPr.children).find((el) => el.localName === "trHeight");
+  if (!trHeight) {
+    trHeight = xmlDoc.createElementNS(W_NS, "w:trHeight");
+    trPr.appendChild(trHeight);
+  }
+  trHeight.setAttributeNS(W_NS, "w:val", String(Math.round(twips)));
+  trHeight.removeAttributeNS(W_NS, "hRule");
+  trHeight.removeAttribute("w:hRule");
+}
+
 export async function generateTicketDocxBlob(ticketData, templateArrayBuffer) {
   const zip = await window.JSZip.loadAsync(templateArrayBuffer);
   const docXmlStr = await zip.file("word/document.xml").async("string");
@@ -1087,12 +1120,15 @@ export async function generateTicketDocxBlob(ticketData, templateArrayBuffer) {
   const r3 = getUniqueRowCells(trs[3]);
   const r4 = getUniqueRowCells(trs[4]);
 
-  replaceCellLines(xmlDoc, r0[1], [ticketData.project_name || ""], 14);
+  const projName = ticketData.project_name || "";
+  replaceCellLines(xmlDoc, r0[1], [projName], 14);
   const codeLines = String(ticketData.project_code || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   replaceCellLines(xmlDoc, r0[3], codeLines.length ? codeLines : [""], 14);
 
-  replaceCellLines(xmlDoc, r1[1], [ticketData.contractor || ""], 14);
-  replaceCellLines(xmlDoc, r1[3], [ticketData.safety_officer || ""], 14);
+  const contractor = ticketData.contractor || "";
+  const safetyOfficer = ticketData.safety_officer || "";
+  replaceCellLines(xmlDoc, r1[1], [contractor], 14);
+  replaceCellLines(xmlDoc, r1[3], [safetyOfficer], 14);
 
   const selected = (ticketData.items || []).filter((it) => it.selected !== false);
   const total = ticketData.override_total != null ? Number(ticketData.override_total) : calculateTotal(selected);
@@ -1107,11 +1143,23 @@ export async function generateTicketDocxBlob(ticketData, templateArrayBuffer) {
   replaceCellLines(xmlDoc, r2[1], vLines, 12, 260, "exact");
 
   const chineseTotal = intToChineseCurrency(total);
-  replaceCellLines(xmlDoc, r3[1], [`新台幣(大寫)：${chineseTotal}`], 14);
+  const totalWordLine = `新台幣(大寫)：${chineseTotal}`;
+  replaceCellLines(xmlDoc, r3[1], [totalWordLine], 14);
 
   const ev = String(ticketData.evidence_note || "").trim();
   const noteLines = ev ? ["[佐證資料] ", ...ev.split(/\r?\n/)] : ["[佐證資料] ", ""];
   replaceCellLines(xmlDoc, r4[1], noteLines, 14);
+
+  // Calibrate Row 4 (備註) height so the full table matches the physical 5-part form (~11,000 twips / 19.40 cm)
+  const TARGET_TABLE_TWIPS = 11000;
+  const MIN_ROW4_TWIPS = 1600;
+  const row0H = Math.max(2, estimateVisualLines(projName, 16.0), codeLines.length || 1) * 400;
+  const row1H = Math.max(2, estimateVisualLines(contractor, 16.0), estimateVisualLines(safetyOfficer, 12.2)) * 400;
+  const vVisualLines = vLines.reduce((acc, ln) => acc + estimateVisualLines(ln, 37.1), 0);
+  const row2H = Math.max(5387, vVisualLines * 260);
+  const row3H = Math.max(2, estimateVisualLines(totalWordLine, 31.5)) * 400;
+  const row4H = Math.max(MIN_ROW4_TWIPS, TARGET_TABLE_TWIPS - (row0H + row1H + row2H + row3H));
+  setRowHeightTwips(xmlDoc, trs[4], row4H);
 
   const serializer = new XMLSerializer();
   zip.file("word/document.xml", serializer.serializeToString(xmlDoc));

@@ -599,6 +599,10 @@ textarea {
   line-height: 1.55;
 }
 
+.ticket-table tr.note-row td {
+  height: 112px;
+}
+
 .ticket-v-item {
   margin-bottom: 3px;
 }
