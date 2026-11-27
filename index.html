@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="./style.css" />
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -29,11 +30,11 @@
   <main class="container">
     <section class="upload-panel">
       <div class="upload-zone" id="dropZone">
-        <h2>步驟一：匯入稽核單位缺失單（.xlsx）</h2>
-        <p>拖曳「督導紀錄表」Excel 檔案到此處，或點擊選擇檔案（資料皆於本機瀏覽器端運算）；系統將自動辨識契約罰則條文並提供完整人工修改欄位。</p>
-        <input type="file" id="fileInput" accept=".xlsx,.xlsm" class="hidden" />
+        <h2>步驟一：匯入稽核單位缺失單（.xlsx / .pdf）</h2>
+        <p>拖曳「督導紀錄表」Excel 或 PDF 檔案到此處，或點擊選擇檔案（資料皆於本機瀏覽器端運算）；系統將自動辨識契約罰則條文並提供完整人工修改欄位。</p>
+        <input type="file" id="fileInput" accept=".xlsx,.xlsm,.pdf" class="hidden" />
         <div class="upload-buttons">
-          <button type="button" class="btn btn-primary" id="btnPickFile">選擇缺失單檔案 (.xlsx)</button>
+          <button type="button" class="btn btn-primary" id="btnPickFile">選擇缺失單檔案 (.xlsx / .pdf)</button>
           <button type="button" class="btn btn-outline" id="btnLoadSample">載入示範缺失單體驗</button>
         </div>
       </div>

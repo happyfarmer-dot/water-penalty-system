@@ -4,6 +4,7 @@ import {
   generateTicketDocxBlob,
   intToChineseCurrency,
   matchDeficienciesClient,
+  parseDeficiencyPdf,
   parseDeficiencyWorkbook,
 } from "./engine.js";
 
@@ -55,8 +56,16 @@ async function handleFileUpload(file) {
   if (!file) return;
   showToast(`正在解析「${file.name}」並比對契約條文...`);
   try {
+    const isPdf =
+      file.name.toLowerCase().endsWith(".pdf") ||
+      file.type === "application/pdf";
     let result;
-    if (window.XLSX) {
+    if (isPdf) {
+      const buf = await file.arrayBuffer();
+      const parsed = await parseDeficiencyPdf(buf);
+      result = matchDeficienciesClient(parsed, state.clausesData);
+      result.source_filename = file.name;
+    } else if (window.XLSX) {
       const buf = await file.arrayBuffer();
       const parsed = parseDeficiencyWorkbook(buf);
       result = matchDeficienciesClient(parsed, state.clausesData);
@@ -76,7 +85,11 @@ async function handleFileUpload(file) {
       result = await resp.json();
     }
     loadAnalysisResult(result);
-    showToast("已完成條文辨識！請先核對並修改欄位後再生成罰單。");
+    if (result.items.length === 0) {
+      showToast("已完成解析，但未偵測到缺失項目；請確認檔案格式或手動新增罰則項目。");
+    } else {
+      showToast("已完成條文辨識！請先核對並修改欄位後再生成罰單。");
+    }
   } catch (e) {
     showToast(`錯誤：${e.message}`);
   }

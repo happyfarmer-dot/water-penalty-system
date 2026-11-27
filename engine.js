@@ -360,6 +360,480 @@ export function parseDeficiencyWorkbook(arrayBuffer) {
   return { meta, deficiencies };
 }
 
+export async function parseDeficiencyPdf(arrayBuffer) {
+  const pdfjs = window.pdfjsLib;
+  if (!pdfjs) {
+    throw new Error("PDF.js 尚未載入完成，請重新整理頁面後再試。");
+  }
+  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+    pdfjs.GlobalWorkerOptions.workerSrc =
+      "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  }
+
+  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
+  const rawItems = [];
+
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const viewport = page.getViewport({ scale: 1.0 });
+    const content = await page.getTextContent();
+    for (const it of content.items) {
+      const str = String(it.str || "");
+      if (!str.trim()) continue;
+      const x = Number(it.transform?.[4]) || 0;
+      const yPage = viewport.height - (Number(it.transform?.[5]) || 0);
+      const y = (pageNum - 1) * 100000 + yPage;
+      const w = Math.max(0, Number(it.width) || 0);
+      const h = Math.max(8, Number(it.height) || Math.abs(it.transform?.[3]) || 10);
+      rawItems.push({
+        str,
+        x,
+        xEnd: x + w,
+        xCenter: x + w / 2,
+        y,
+        yPage,
+        h,
+        pageNum,
+      });
+    }
+  }
+
+  rawItems.sort((a, b) => a.y - b.y || a.x - b.x);
+
+  // Merge horizontally adjacent items on the same visual line into logical chunks
+  const chunks = [];
+  const lineGroups = [];
+  for (const it of rawItems) {
+    const lastLine = lineGroups[lineGroups.length - 1];
+    if (lastLine && lastLine[0].pageNum === it.pageNum && Math.abs(lastLine[0].y - it.y) <= 4) {
+      lastLine.push(it);
+    } else {
+      lineGroups.push([it]);
+    }
+  }
+
+  for (const line of lineGroups) {
+    line.sort((a, b) => a.x - b.x);
+    let curr = null;
+    for (const it of line) {
+      if (!curr) {
+        curr = { ...it };
+        continue;
+      }
+      const gap = it.x - curr.xEnd;
+      const mergeThreshold = Math.max(8, curr.h * 0.85);
+      if (gap <= mergeThreshold) {
+        const needSpace =
+          gap > 3 &&
+          /[A-Za-z0-9]$/.test(curr.str) &&
+          /^[A-Za-z0-9]/.test(it.str);
+        curr.str = curr.str + (needSpace ? " " : "") + it.str;
+        curr.xEnd = Math.max(curr.xEnd, it.xEnd);
+        curr.xCenter = (curr.x + curr.xEnd) / 2;
+        curr.h = Math.max(curr.h, it.h);
+      } else {
+        chunks.push({ ...curr, str: curr.str.trim() });
+        curr = { ...it };
+      }
+    }
+    if (curr && curr.str.trim()) {
+      chunks.push({ ...curr, str: curr.str.trim() });
+    }
+  }
+
+  // Locate where the deficiency table starts
+  let firstTableY = Infinity;
+  for (const c of chunks) {
+    const norm = c.str.replace(/\s+/g, "");
+    if (
+      (norm.includes("書面資料") && (norm.includes("壹") || norm.length < 20)) ||
+      (norm.includes("現場作業") && (norm.includes("貳") || norm.length < 20))
+    ) {
+      firstTableY = Math.min(firstTableY, c.y - 4);
+      break;
+    }
+  }
+  if (firstTableY === Infinity) {
+    // Fallback: look for a line containing 序號 and 違反事項/說明
+    for (let i = 0; i < lineGroups.length; i++) {
+      const lineText = lineGroups[i].map((x) => x.str).join("").replace(/\s+/g, "");
+      if (lineText.includes("序號") && (lineText.includes("違反事項") || lineText.includes("缺失事項") || lineText.includes("說明"))) {
+        firstTableY = lineGroups[i][0].y - 4;
+        break;
+      }
+    }
+  }
+
+  const headerChunks = chunks.filter((c) => c.y < firstTableY);
+  const tableChunks = chunks.filter((c) => c.y >= firstTableY);
+
+  // Extract metadata from headerChunks
+  const meta = {
+    title: "",
+    project_name: "",
+    project_code: "",
+    inspection_date: null,
+    supervision_unit: "",
+    contractor: "",
+    contract_amount: "",
+    site_manager: "",
+    safety_officer: "",
+  };
+
+  const LABEL_MAP = {
+    工程名稱: "project_name",
+    工程編號: "project_code",
+    督導日期: "inspection_date",
+    查核日期: "inspection_date",
+    稽查日期: "inspection_date",
+    檢查日期: "inspection_date",
+    監造單位: "supervision_unit",
+    工程概要: "_summary",
+    承攬商: "contractor",
+    承攬廠商: "contractor",
+    廠商名稱: "contractor",
+    契約金額: "contract_amount",
+    工程金額: "contract_amount",
+    工作場所負責人: "site_manager",
+    工地負責人: "site_manager",
+    職安人員: "safety_officer",
+    職業安全衛生人員: "safety_officer",
+  };
+
+  const labelChunks = [];
+  for (const c of headerChunks) {
+    const norm = c.str.replace(/\s+/g, "").replace(/[:：]$/, "");
+    if (LABEL_MAP[norm]) {
+      labelChunks.push({ ...c, key: LABEL_MAP[norm], norm });
+    }
+  }
+
+  const firstLabelY = labelChunks.length > 0 ? Math.min(...labelChunks.map((l) => l.y)) : Infinity;
+  const titleChunks = headerChunks.filter((c) => c.y < firstLabelY - 6);
+  if (titleChunks.length > 0) {
+    meta.title = titleChunks.map((c) => c.str).join(" ").trim();
+  }
+
+  const labelSet = new Set(labelChunks);
+  for (const lbl of labelChunks) {
+    if (lbl.key === "_summary") continue;
+
+    // Find nearest label to the right on roughly the same row
+    let rightBoundX = Infinity;
+    for (const other of labelChunks) {
+      if (other !== lbl && Math.abs(other.y - lbl.y) <= 18 && other.x > lbl.xEnd) {
+        rightBoundX = Math.min(rightBoundX, other.x);
+      }
+    }
+
+    // Find nearest label below in the same horizontal region
+    let bottomBoundY = firstTableY;
+    for (const other of labelChunks) {
+      if (
+        other !== lbl &&
+        other.y > lbl.y + 6 &&
+        other.x < rightBoundX &&
+        other.xEnd > lbl.x - 20
+      ) {
+        bottomBoundY = Math.min(bottomBoundY, other.y - 4);
+      }
+    }
+
+    const maxOffsetY =
+      lbl.key === "project_name"
+        ? bottomBoundY - lbl.y
+        : lbl.key === "supervision_unit"
+          ? 18
+          : 10;
+
+    const valChunks = headerChunks.filter(
+      (c) =>
+        !labelSet.has(c) &&
+        c.x >= lbl.xEnd - 2 &&
+        c.x < rightBoundX - 2 &&
+        c.y >= lbl.y - 10 &&
+        c.y <= lbl.y + maxOffsetY &&
+        c.y < bottomBoundY
+    );
+
+    if (valChunks.length === 0) continue;
+
+    // Group valChunks by visual line
+    valChunks.sort((a, b) => a.y - b.y || a.x - b.x);
+    const vLines = [];
+    for (const vc of valChunks) {
+      const last = vLines[vLines.length - 1];
+      if (last && Math.abs(last[0].y - vc.y) <= 4) {
+        last.push(vc);
+      } else {
+        vLines.push([vc]);
+      }
+    }
+    const lineTexts = vLines.map((ln) => ln.map((x) => x.str).join(" ").trim()).filter(Boolean);
+
+    if (lbl.key === "project_name") {
+      if (lineTexts.length > 0) {
+        meta.project_name = lineTexts[0];
+        if (lineTexts.length > 1) {
+          meta.project_code = formatProjectCode(lineTexts.slice(1).join(" "));
+        } else {
+          const m = lineTexts[0].match(/[（(]([^）)]+)[）)]/);
+          if (m && /[A-Z]{2}\d/.test(m[1])) {
+            meta.project_code = formatProjectCode(m[1]);
+            meta.project_name = lineTexts[0].slice(0, m.index).trim();
+          }
+        }
+      }
+    } else if (lbl.key === "project_code") {
+      meta.project_code = formatProjectCode(lineTexts.join(" "));
+    } else if (lbl.key === "inspection_date") {
+      meta.inspection_date = parseDateValue(lineTexts.join(" "));
+    } else {
+      meta[lbl.key] = lineTexts.join(" ").trim();
+    }
+  }
+
+  if (!meta.project_code) {
+    const allHeaderStr = headerChunks.map((c) => c.str).join(" ");
+    const codeMatches = allHeaderStr.toUpperCase().match(/[A-Z]{2}\d{11}|[A-Z]{2}-\d{3}-\d{4}-\d{4}/g);
+    if (codeMatches && codeMatches.length > 0) {
+      meta.project_code = formatProjectCode(codeMatches.join(" "));
+    }
+  }
+  if (!meta.inspection_date) meta.inspection_date = parseDateValue(null);
+
+  // Group tableChunks into visual lines to detect sections, headers, and stop markers
+  const tableLines = [];
+  for (const c of tableChunks) {
+    const last = tableLines[tableLines.length - 1];
+    if (last && last[0].pageNum === c.pageNum && Math.abs(last[0].y - c.y) <= 4) {
+      last.push(c);
+    } else {
+      tableLines.push([c]);
+    }
+  }
+
+  let currentSection = "";
+  let inTable = false;
+  let xSeqCenter = 70;
+  let xCatCenter = 200;
+  let xDescCenter = 420;
+  const dataChunks = [];
+
+  for (const line of tableLines) {
+    const joined = line.map((c) => c.str).join("").replace(/\s+/g, "");
+    if (!joined) continue;
+    if (["承攬商簽名", "監造單位簽名", "受查單位", "督導委員簽名"].some((k) => joined.includes(k))) {
+      break;
+    }
+    if (joined.includes("書面資料") && (joined.includes("壹") || joined.length < 20)) {
+      currentSection = "壹、書面資料";
+      inTable = false;
+      continue;
+    }
+    if (joined.includes("現場作業") && (joined.includes("貳") || joined.length < 20)) {
+      currentSection = "貳、現場作業";
+      inTable = false;
+      continue;
+    }
+    if (joined.includes("序號") && (joined.includes("違反事項") || joined.includes("缺失事項") || joined.includes("說明") || joined.includes("缺失說明"))) {
+      inTable = true;
+      for (const c of line) {
+        const hv = c.str.replace(/\s+/g, "");
+        if (hv === "序號") xSeqCenter = c.xCenter;
+        else if (["違反事項", "缺失事項", "項目"].includes(hv)) xCatCenter = c.xCenter;
+        else if (["說明", "缺失說明", "缺失情形", "內容"].includes(hv)) xDescCenter = c.xCenter;
+      }
+      continue;
+    }
+    if (!inTable && !currentSection) continue;
+    for (const c of line) {
+      dataChunks.push({ ...c, section: currentSection || "稽查缺失" });
+    }
+  }
+
+  // Separate seq chunks from category/description chunks
+  const seqItems = [];
+  const bodyChunks = [];
+  for (const c of dataChunks) {
+    const norm = c.str.replace(/\s+/g, "");
+    const isSeqToken = /^(\d{1,3}\.?|[一二三四五六七八九十]+)$/.test(norm);
+    if (isSeqToken && Math.abs(c.xCenter - xSeqCenter) <= 45) {
+      seqItems.push({ ...c, seqText: norm.replace(/\.$/, "") });
+    } else if (c.xCenter > xSeqCenter + 20) {
+      bodyChunks.push(c);
+    }
+  }
+
+  // Find optimal vertical gutter between 違反事項 and 說明
+  let splitCatDescX = (xCatCenter + xDescCenter) / 2;
+  if (bodyChunks.length > 0 && xDescCenter > xCatCenter + 20) {
+    const searchStart = Math.floor(xCatCenter + 10);
+    const searchEnd = Math.ceil(xDescCenter - 10);
+    const mid = (xCatCenter + xDescCenter) / 2;
+    let bestX = splitCatDescX;
+    let bestHits = Infinity;
+    let bestDist = Infinity;
+    for (let x = searchStart; x <= searchEnd; x += 2) {
+      let hits = 0;
+      for (const c of bodyChunks) {
+        if (c.x < x && c.xEnd > x) hits++;
+      }
+      const dist = Math.abs(x - mid);
+      if (hits < bestHits || (hits === bestHits && dist < bestDist)) {
+        bestHits = hits;
+        bestDist = dist;
+        bestX = x;
+      }
+    }
+    splitCatDescX = bestX;
+  }
+
+  const catChunks = bodyChunks.filter((c) => c.xCenter < splitCatDescX);
+  const descChunks = bodyChunks.filter((c) => c.xCenter >= splitCatDescX);
+
+  const buildVisualLines = (colChunks) => {
+    const sorted = [...colChunks].sort((a, b) => a.y - b.y || a.x - b.x);
+    const lines = [];
+    for (const c of sorted) {
+      const last = lines[lines.length - 1];
+      if (last && last.pageNum === c.pageNum && Math.abs(last.y - c.y) <= 4) {
+        last.chunks.push(c);
+      } else {
+        lines.push({
+          y: c.y,
+          h: c.h,
+          pageNum: c.pageNum,
+          section: c.section,
+          chunks: [c],
+        });
+      }
+    }
+    return lines.map((ln) => {
+      ln.chunks.sort((a, b) => a.x - b.x);
+      return {
+        y: ln.y,
+        h: ln.h,
+        pageNum: ln.pageNum,
+        section: ln.section,
+        text: ln.chunks.map((x) => x.str).join("").trim(),
+      };
+    });
+  };
+
+  const catLines = buildVisualLines(catChunks);
+  const descLines = buildVisualLines(descChunks);
+
+  const deficiencies = [];
+  if (seqItems.length > 0) {
+    seqItems.sort((a, b) => a.y - b.y);
+    const rowBuckets = seqItems.map((s) => ({
+      section: s.section,
+      seq: s.seqText,
+      y: s.y,
+      catLines: [],
+      descLines: [],
+    }));
+
+    const assignLinesToBuckets = (lines, targetProp) => {
+      if (lines.length === 0) return;
+      // Cluster lines into cell blocks by vertical gap
+      const heights = lines.map((l) => l.h).sort((a, b) => a - b);
+      const medianH = heights[Math.floor(heights.length / 2)] || 12;
+      const gapThreshold = Math.max(18, medianH * 1.65);
+
+      const blocks = [];
+      for (const ln of lines) {
+        const lastBlock = blocks[blocks.length - 1];
+        if (
+          lastBlock &&
+          lastBlock.pageNum === ln.pageNum &&
+          lastBlock.section === ln.section &&
+          ln.y - lastBlock.maxY <= gapThreshold
+        ) {
+          lastBlock.lines.push(ln);
+          lastBlock.maxY = ln.y;
+        } else {
+          blocks.push({
+            pageNum: ln.pageNum,
+            section: ln.section,
+            minY: ln.y,
+            maxY: ln.y,
+            lines: [ln],
+          });
+        }
+      }
+
+      for (const blk of blocks) {
+        // Check how many seqItems fall inside [blk.minY - 12, blk.maxY + 12]
+        const inside = [];
+        for (let i = 0; i < rowBuckets.length; i++) {
+          if (
+            rowBuckets[i].section === blk.section &&
+            rowBuckets[i].y >= blk.minY - 12 &&
+            rowBuckets[i].y <= blk.maxY + 12
+          ) {
+            inside.push(i);
+          }
+        }
+
+        if (inside.length > 1) {
+          // Multiple rows merged into one block; split by seq midpoints
+          for (const ln of blk.lines) {
+            let bestIdx = inside[0];
+            let bestDist = Infinity;
+            for (const i of inside) {
+              const d = Math.abs(ln.y - rowBuckets[i].y);
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+              }
+            }
+            rowBuckets[bestIdx][targetProp].push(ln.text);
+          }
+        } else if (inside.length === 1) {
+          for (const ln of blk.lines) {
+            rowBuckets[inside[0]][targetProp].push(ln.text);
+          }
+        } else {
+          // Fallback: nearest bucket in the same section
+          const blkCenterY = (blk.minY + blk.maxY) / 2;
+          let bestIdx = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < rowBuckets.length; i++) {
+            const d = Math.abs(blkCenterY - rowBuckets[i].y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          for (const ln of blk.lines) {
+            rowBuckets[bestIdx][targetProp].push(ln.text);
+          }
+        }
+      }
+    };
+
+    assignLinesToBuckets(catLines, "catLines");
+    assignLinesToBuckets(descLines, "descLines");
+
+    for (const rb of rowBuckets) {
+      const cat = rb.catLines.join("").trim();
+      const desc = rb.descLines.join("").trim();
+      if (!cat && !desc) continue;
+      deficiencies.push({
+        index: deficiencies.length + 1,
+        section: rb.section,
+        seq: rb.seq,
+        category: cat,
+        description: desc,
+      });
+    }
+  }
+
+  return { meta, deficiencies };
+}
+
 function charNgrams(text) {
   const clean = String(text || "").replace(/[\s\W_]+/g, "");
   const grams = new Set();
